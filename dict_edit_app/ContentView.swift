@@ -12,38 +12,83 @@ struct ContentView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
+    private enum DictNode {
+        case object(DictObjectOptional)
+        case vector(DictVectorOptional)
+
+        var isVector: Bool {
+            if case .vector = self { return true }
+            return false
+        }
+    }
+
     private struct DictRow: Identifiable {
         let id: [String]
-        let key: String
+        let label: String
+        let helpLabel: String
         let indent: Int
-        let isExpandable: Bool
+        let buttonIsSquare: Bool
+        let node: DictNode?
         let isExpanded: Bool
     }
 
     private var rows: [DictRow] {
-        func collect(object: DictObjectOptional, path: [String], indent: Int, into result: inout [DictRow]) {
-            guard let value = object.value else { return }
-            for entry in value {
-                let key = String(entry.first)
-                let childPath = path + [key]
-                let subObject = vops.Dict.getObject(object, std.string(key))
-                let expandable = subObject.value != nil
-                let expanded = expandable && expandedPaths.contains(childPath)
-                result.append(DictRow(
-                    id: childPath,
-                    key: key,
-                    indent: indent,
-                    isExpandable: expandable,
-                    isExpanded: expanded
-                ))
-                if expanded {
-                    collect(object: subObject, path: childPath, indent: indent + 1, into: &result)
+        func collect(node: DictNode?, path: [String], indent: Int, into result: inout [DictRow]) {
+            guard let node else { return }
+            switch node {
+            case .object(let object):
+                guard let value = object.value else { return }
+                for entry in value {
+                    let key = String(entry.first)
+                    let childPath = path + [key]
+                    let subObject = vops.Dict.getObject(object, std.string(key))
+                    let subVector = subObject.value == nil ? vops.Dict.getVector(object, std.string(key)) : DictVectorOptional()
+                    let childNode: DictNode? = subObject.value != nil
+                        ? .object(subObject)
+                        : (subVector.value != nil ? .vector(subVector) : nil)
+                    let expanded = childNode != nil && expandedPaths.contains(childPath)
+                    result.append(DictRow(
+                        id: childPath,
+                        label: key,
+                        helpLabel: key,
+                        indent: indent,
+                        buttonIsSquare: childNode?.isVector ?? false,
+                        node: childNode,
+                        isExpanded: expanded
+                    ))
+                    if expanded {
+                        collect(node: childNode, path: childPath, indent: indent + 1, into: &result)
+                    }
+                }
+            case .vector(let vector):
+                guard let elements = vector.value else { return }
+                for (index, element) in elements.enumerated() {
+                    let part = "[\(index)]"
+                    let childPath = path + [part]
+                    let subObject = vops.Dict.getObject(element)
+                    let subVector = subObject.value == nil ? vops.Dict.getVector(element) : DictVectorOptional()
+                    let childNode: DictNode? = subObject.value != nil
+                        ? .object(subObject)
+                        : (subVector.value != nil ? .vector(subVector) : nil)
+                    let expanded = childNode != nil && expandedPaths.contains(childPath)
+                    result.append(DictRow(
+                        id: childPath,
+                        label: part,
+                        helpLabel: part,
+                        indent: indent,
+                        buttonIsSquare: childNode?.isVector ?? false,
+                        node: childNode,
+                        isExpanded: expanded
+                    ))
+                    if expanded {
+                        collect(node: childNode, path: childPath, indent: indent + 1, into: &result)
+                    }
                 }
             }
         }
 
         var result: [DictRow] = []
-        collect(object: object, path: [], indent: 0, into: &result)
+        collect(node: .object(object), path: [], indent: 0, into: &result)
         return result
     }
 
@@ -134,6 +179,7 @@ struct ContentView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(rows) { row in
                     HStack(alignment: .center, spacing: 8) {
+                        let fill = row.node == nil ? Color.secondary.opacity(0.25) : Color.secondary
                         Button {
                             if row.isExpanded {
                                 expandedPaths.remove(row.id)
@@ -141,17 +187,27 @@ struct ContentView: View {
                                 expandedPaths.insert(row.id)
                             }
                         } label: {
-                            Circle()
-                                .fill(row.isExpandable ? Color.secondary : Color.secondary.opacity(0.25))
-                                .frame(width: 6, height: 6)
-                                .padding(5)
-                                .contentShape(Circle())
+                            Group {
+                                if row.buttonIsSquare {
+                                    Rectangle()
+                                        .fill(fill)
+                                        .frame(width: 7, height: 7)
+                                        .padding(5)
+                                        .contentShape(Rectangle())
+                                } else {
+                                    Circle()
+                                        .fill(fill)
+                                        .frame(width: 6, height: 6)
+                                        .padding(5)
+                                        .contentShape(Circle())
+                                }
+                            }
                         }
                         .buttonStyle(.plain)
-                        .disabled(!row.isExpandable)
-                        .help(row.isExpandable ? (row.isExpanded ? "Collapse \(row.key)" : "Expand \(row.key)") : "\(row.key) has no sub-object")
+                        .disabled(row.node == nil)
+                        .help(row.node == nil ? "\(row.helpLabel) has no sub-nodes" : (row.isExpanded ? "Collapse \(row.helpLabel)" : "Expand \(row.helpLabel)"))
 
-                        Text(row.key)
+                        Text(row.label)
                             .font(editorFont)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
