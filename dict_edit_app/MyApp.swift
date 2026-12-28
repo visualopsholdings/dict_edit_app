@@ -5,7 +5,7 @@ import AppKit
 #endif
 
 struct TextFile: FileDocument {
-    static var readableContentTypes: [UTType] { [.plainText, .utf8PlainText, .json] }
+    static var readableContentTypes: [UTType] { [.plainText, .utf8PlainText, .json, .yaml] }
 
     init() {}
 

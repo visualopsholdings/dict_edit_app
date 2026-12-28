@@ -12,6 +12,7 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.json</string>
+				<string>public.yaml</string>
 				<string>public.plain-text</string>
 				<string>public.utf8-plain-text</string>
 			</array>

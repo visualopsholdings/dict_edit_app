@@ -29,10 +29,28 @@ struct ContentView: View {
         let indent: Int
         let buttonIsSquare: Bool
         let node: DictNode?
+        let valueIcon: String?
+        let valueText: String?
         let isExpanded: Bool
     }
 
     private var rows: [DictRow] {
+        func scalarValue(_ generic: rfl.Generic) -> (icon: String, text: String)? {
+            if let value = vops.Dict.getString(generic).value {
+                return ("textformat", String(value))
+            }
+            if let value = vops.Dict.getNum(generic).value {
+                return ("number", String(value))
+            }
+            if let value = vops.Dict.getBool(generic).value {
+                return ("checkmark.seal", value ? "true" : "false")
+            }
+            if let value = vops.Dict.getDouble(generic).value {
+                return ("number.circle", String(value))
+            }
+            return nil
+        }
+
         func collect(node: DictNode?, path: [String], indent: Int, into result: inout [DictRow]) {
             guard let node else { return }
             switch node {
@@ -43,9 +61,15 @@ struct ContentView: View {
                     let childPath = path + [key]
                     let subObject = vops.Dict.getObject(object, std.string(key))
                     let subVector = subObject.value == nil ? vops.Dict.getVector(object, std.string(key)) : DictVectorOptional()
-                    let childNode: DictNode? = subObject.value != nil
-                        ? .object(subObject)
-                        : (subVector.value != nil ? .vector(subVector) : nil)
+                    let isEmptyObject = subObject.value?.isEmpty == true
+                    let childNode: DictNode? = isEmptyObject
+                        ? nil
+                        : (subObject.value != nil
+                            ? .object(subObject)
+                            : (subVector.value != nil ? .vector(subVector) : nil))
+                    let scalar = childNode == nil
+                        ? vops.Dict.getGeneric(object, std.string(key)).value.flatMap { scalarValue($0) }
+                        : nil
                     let expanded = childNode != nil && expandedPaths.contains(childPath)
                     result.append(DictRow(
                         id: childPath,
@@ -54,6 +78,8 @@ struct ContentView: View {
                         indent: indent,
                         buttonIsSquare: childNode?.isVector ?? false,
                         node: childNode,
+                        valueIcon: scalar?.icon,
+                        valueText: isEmptyObject ? "{}" : scalar?.text,
                         isExpanded: expanded
                     ))
                     if expanded {
@@ -70,14 +96,17 @@ struct ContentView: View {
                     let childNode: DictNode? = subObject.value != nil
                         ? .object(subObject)
                         : (subVector.value != nil ? .vector(subVector) : nil)
+                    let scalar = childNode == nil ? scalarValue(element) : nil
                     let expanded = childNode != nil && expandedPaths.contains(childPath)
                     result.append(DictRow(
                         id: childPath,
-                        label: part,
+                        label: "",
                         helpLabel: part,
                         indent: indent,
                         buttonIsSquare: childNode?.isVector ?? false,
                         node: childNode,
+                        valueIcon: scalar?.icon,
+                        valueText: scalar?.text,
                         isExpanded: expanded
                     ))
                     if expanded {
@@ -94,6 +123,47 @@ struct ContentView: View {
 
     private var editorFont: Font {
         isMonospaced ? .system(size: fontSize, design: .monospaced) : .system(size: fontSize)
+    }
+
+    private func expandAll() {
+        var paths: Set<[String]> = []
+        func collect(node: DictNode?, path: [String]) {
+            guard let node else { return }
+            switch node {
+            case .object(let object):
+                guard let value = object.value else { return }
+                for entry in value {
+                    let key = String(entry.first)
+                    let childPath = path + [key]
+                    let subObject = vops.Dict.getObject(object, std.string(key))
+                    let subVector = subObject.value == nil ? vops.Dict.getVector(object, std.string(key)) : DictVectorOptional()
+                    let childNode: DictNode? = subObject.value != nil
+                        ? .object(subObject)
+                        : (subVector.value != nil ? .vector(subVector) : nil)
+                    if childNode != nil {
+                        paths.insert(childPath)
+                        collect(node: childNode, path: childPath)
+                    }
+                }
+            case .vector(let vector):
+                guard let elements = vector.value else { return }
+                for (index, element) in elements.enumerated() {
+                    let part = "[\(index)]"
+                    let childPath = path + [part]
+                    let subObject = vops.Dict.getObject(element)
+                    let subVector = subObject.value == nil ? vops.Dict.getVector(element) : DictVectorOptional()
+                    let childNode: DictNode? = subObject.value != nil
+                        ? .object(subObject)
+                        : (subVector.value != nil ? .vector(subVector) : nil)
+                    if childNode != nil {
+                        paths.insert(childPath)
+                        collect(node: childNode, path: childPath)
+                    }
+                }
+            }
+        }
+        collect(node: .object(object), path: [])
+        expandedPaths = paths
     }
 
     var body: some View {
@@ -154,6 +224,11 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    expandAll()
+                } label: {
+                    Label("Expand All", systemImage: "arrowtriangle.down.square")
+                }
                 Menu {
                     Button("Smaller") {
                         fontSize = max(10, fontSize - 1)
@@ -209,7 +284,20 @@ struct ContentView: View {
 
                         Text(row.label)
                             .font(editorFont)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        if let valueText = row.valueText {
+                            if let valueIcon = row.valueIcon {
+                                Image(systemName: valueIcon)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .help(valueIcon == "textformat" ? "String value" : (valueIcon == "checkmark.seal" ? "Boolean value" : "Numeric value"))
+                            }
+                            Text(valueText)
+                                .font(editorFont)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer(minLength: 0)
                     }
                     .padding(.leading, 12 + CGFloat(row.indent) * 20)
                     .padding(.trailing, 12)
