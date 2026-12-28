@@ -28,10 +28,16 @@ struct ContentView: View {
         let helpLabel: String
         let indent: Int
         let buttonIsSquare: Bool
+        let leadingIconIsSquare: Bool?
+        let leadingCollapsePath: [String]?
         let node: DictNode?
         let valueIcon: String?
         let valueText: String?
         let isExpanded: Bool
+
+        var leadingPadding: CGFloat {
+            12 + CGFloat(indent) * 20 - (leadingIconIsSquare == nil ? 0 : 14)
+        }
     }
 
     private var rows: [DictRow] {
@@ -51,8 +57,9 @@ struct ContentView: View {
             return nil
         }
 
-        func collect(node: DictNode?, path: [String], indent: Int, into result: inout [DictRow]) {
+        func collect(node: DictNode?, path: [String], indent: Int, into result: inout [DictRow], leading: (isSquare: Bool, collapsePath: [String])? = nil) {
             guard let node else { return }
+            var nextLeading = leading
             switch node {
             case .object(let object):
                 guard let value = object.value else { return }
@@ -77,11 +84,14 @@ struct ContentView: View {
                         helpLabel: key,
                         indent: indent,
                         buttonIsSquare: childNode?.isVector ?? false,
+                        leadingIconIsSquare: nextLeading?.isSquare,
+                        leadingCollapsePath: nextLeading?.collapsePath,
                         node: childNode,
                         valueIcon: scalar?.icon,
                         valueText: isEmptyObject ? "{}" : scalar?.text,
                         isExpanded: expanded
                     ))
+                    nextLeading = nil
                     if expanded {
                         collect(node: childNode, path: childPath, indent: indent + 1, into: &result)
                     }
@@ -96,22 +106,33 @@ struct ContentView: View {
                     let childNode: DictNode? = subObject.value != nil
                         ? .object(subObject)
                         : (subVector.value != nil ? .vector(subVector) : nil)
-                    let scalar = childNode == nil ? scalarValue(element) : nil
                     let expanded = childNode != nil && expandedPaths.contains(childPath)
+                    if expanded, let childNode {
+                        nextLeading = nil
+                        collect(
+                            node: childNode,
+                            path: childPath,
+                            indent: indent + 1,
+                            into: &result,
+                            leading: (isSquare: childNode.isVector, collapsePath: childPath)
+                        )
+                        continue
+                    }
+                    let scalar = childNode == nil ? scalarValue(element) : nil
                     result.append(DictRow(
                         id: childPath,
                         label: "",
                         helpLabel: part,
                         indent: indent,
                         buttonIsSquare: childNode?.isVector ?? false,
+                        leadingIconIsSquare: nextLeading?.isSquare,
+                        leadingCollapsePath: nextLeading?.collapsePath,
                         node: childNode,
                         valueIcon: scalar?.icon,
                         valueText: scalar?.text,
-                        isExpanded: expanded
+                        isExpanded: false
                     ))
-                    if expanded {
-                        collect(node: childNode, path: childPath, indent: indent + 1, into: &result)
-                    }
+                    nextLeading = nil
                 }
             }
         }
@@ -255,6 +276,31 @@ struct ContentView: View {
                 ForEach(rows) { row in
                     HStack(alignment: .center, spacing: 8) {
                         let fill = row.node == nil ? Color.secondary.opacity(0.25) : Color.secondary
+                        if let leadingIsSquare = row.leadingIconIsSquare {
+                            Button {
+                                if let path = row.leadingCollapsePath {
+                                    expandedPaths.remove(path)
+                                }
+                            } label: {
+                                Group {
+                                    if leadingIsSquare {
+                                        Rectangle()
+                                            .fill(Color.secondary)
+                                            .frame(width: 10, height: 5)
+                                    } else {
+                                        Ellipse()
+                                            .fill(Color.secondary)
+                                            .frame(width: 10, height: 5)
+                                    }
+                                }
+                                .rotationEffect(.degrees(90))
+                                .frame(width: 16, height: 16)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Collapse vector element")
+                            .padding(.trailing, -10)
+                        }
                         Button {
                             if row.isExpanded {
                                 expandedPaths.remove(row.id)
@@ -266,24 +312,26 @@ struct ContentView: View {
                                 if row.buttonIsSquare {
                                     Rectangle()
                                         .fill(fill)
-                                        .frame(width: 7, height: 7)
-                                        .padding(5)
-                                        .contentShape(Rectangle())
+                                        .frame(width: 10, height: 5)
                                 } else {
-                                    Circle()
+                                    Ellipse()
                                         .fill(fill)
-                                        .frame(width: 6, height: 6)
-                                        .padding(5)
-                                        .contentShape(Circle())
+                                        .frame(width: 10, height: 5)
                                 }
                             }
+                            .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
+                            .frame(width: 20, height: 15)
+                            .contentShape(Rectangle())
+                            .animation(.easeInOut(duration: 0.15), value: row.isExpanded)
                         }
                         .buttonStyle(.plain)
                         .disabled(row.node == nil)
                         .help(row.node == nil ? "\(row.helpLabel) has no sub-nodes" : (row.isExpanded ? "Collapse \(row.helpLabel)" : "Expand \(row.helpLabel)"))
 
-                        Text(row.label)
-                            .font(editorFont)
+                        if !row.label.isEmpty {
+                            Text(row.label)
+                                .font(editorFont)
+                        }
 
                         if let valueText = row.valueText {
                             if let valueIcon = row.valueIcon {
@@ -299,7 +347,7 @@ struct ContentView: View {
 
                         Spacer(minLength: 0)
                     }
-                    .padding(.leading, 12 + CGFloat(row.indent) * 20)
+                    .padding(.leading, row.leadingPadding)
                     .padding(.trailing, 12)
                     .padding(.vertical, 2)
                 }
