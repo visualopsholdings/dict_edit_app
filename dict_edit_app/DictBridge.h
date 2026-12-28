@@ -43,4 +43,24 @@ inline vops::DictO dictRenameKey(const vops::DictO &obj, const std::string &oldK
   return result;
 }
 
+inline vops::DictO dictRemoveKey(const vops::DictO &obj, const std::string &key) {
+  vops::DictO result;
+  for (const auto &entry : obj) {
+    if (entry.first != key) {
+      result.insert(entry.first, entry.second);
+    }
+  }
+  return result;
+}
+
+inline vops::DictV dictRemoveElement(const vops::DictV &v, size_t index) {
+  vops::DictV result;
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (i != index) {
+      result.push_back(v[i]);
+    }
+  }
+  return result;
+}
+
 #endif

@@ -9,141 +9,22 @@ struct ContentView: View {
     @State private var keyDrafts: [String: String] = [:]
     @State private var valueDrafts: [String: String] = [:]
     @State private var isDirty = false
+    @State private var pendingDelete: DictRow?
+    @State private var skipDeleteConfirmation = false
+    @AppStorage("confirmDeleteGroupItems") private var confirmDeleteGroupItems = true
     @State private var expandedPaths: Set<[String]> = []
     @State private var isMonospaced = false
     @State private var fontSize: CGFloat = 16
     @AppStorage("editorFontSize") private var storedFontSize: Double = 16
+    @State private var aiHelpMode = false
+    @StateObject private var layout = LayoutHintStore()
     @Environment(\.openDocument) private var openDocument
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
-    private enum DictNode {
-        case object(DictObjectOptional)
-        case vector(DictVectorOptional)
-
-        var isVector: Bool {
-            if case .vector = self { return true }
-            return false
-        }
-    }
-
-    private struct DictRow: Identifiable {
-        let id: [String]
-        let label: String
-        let helpLabel: String
-        let indent: Int
-        let buttonIsSquare: Bool
-        let leadingIconIsSquare: Bool?
-        let leadingCollapsePath: [String]?
-        let node: DictNode?
-        let valueIcon: String?
-        let valueText: String?
-        let isExpanded: Bool
-
-        var leadingPadding: CGFloat {
-            12 + CGFloat(indent) * 20 - (leadingIconIsSquare == nil ? 0 : 14)
-        }
-    }
-
     private var rows: [DictRow] {
-        func scalarValue(_ generic: rfl.Generic) -> (icon: String, text: String)? {
-            if let value = vops.Dict.getString(generic).value {
-                return ("textformat", String(value))
-            }
-            if let value = vops.Dict.getNum(generic).value {
-                return ("number", String(value))
-            }
-            if let value = vops.Dict.getBool(generic).value {
-                return ("checkmark.seal", value ? "true" : "false")
-            }
-            if let value = vops.Dict.getDouble(generic).value {
-                return ("number.circle", String(value))
-            }
-            return nil
-        }
-
-        func collect(node: DictNode?, path: [String], indent: Int, into result: inout [DictRow], leading: (isSquare: Bool, collapsePath: [String])? = nil) {
-            guard let node else { return }
-            var nextLeading = leading
-            switch node {
-            case .object(let object):
-                guard let value = object.value else { return }
-                for entry in value {
-                    let key = String(entry.first)
-                    let childPath = path + [key]
-                    let subObject = vops.Dict.getObject(object, std.string(key))
-                    let subVector = subObject.value == nil ? vops.Dict.getVector(object, std.string(key)) : DictVectorOptional()
-                    let isEmptyObject = subObject.value?.isEmpty == true
-                    let childNode: DictNode? = isEmptyObject
-                        ? nil
-                        : (subObject.value != nil
-                            ? .object(subObject)
-                            : (subVector.value != nil ? .vector(subVector) : nil))
-                    let scalar = childNode == nil
-                        ? vops.Dict.getGeneric(object, std.string(key)).value.flatMap { scalarValue($0) }
-                        : nil
-                    let expanded = childNode != nil && expandedPaths.contains(childPath)
-                    result.append(DictRow(
-                        id: childPath,
-                        label: key,
-                        helpLabel: key,
-                        indent: indent,
-                        buttonIsSquare: childNode?.isVector ?? false,
-                        leadingIconIsSquare: nextLeading?.isSquare,
-                        leadingCollapsePath: nextLeading?.collapsePath,
-                        node: childNode,
-                        valueIcon: scalar?.icon,
-                        valueText: isEmptyObject ? "{}" : scalar?.text,
-                        isExpanded: expanded
-                    ))
-                    nextLeading = nil
-                    if expanded {
-                        collect(node: childNode, path: childPath, indent: indent + 1, into: &result)
-                    }
-                }
-            case .vector(let vector):
-                guard let elements = vector.value else { return }
-                for (index, element) in elements.enumerated() {
-                    let part = "[\(index)]"
-                    let childPath = path + [part]
-                    let subObject = vops.Dict.getObject(element)
-                    let subVector = subObject.value == nil ? vops.Dict.getVector(element) : DictVectorOptional()
-                    let childNode: DictNode? = subObject.value != nil
-                        ? .object(subObject)
-                        : (subVector.value != nil ? .vector(subVector) : nil)
-                    let expanded = childNode != nil && expandedPaths.contains(childPath)
-                    if expanded, let childNode {
-                        nextLeading = nil
-                        collect(
-                            node: childNode,
-                            path: childPath,
-                            indent: indent + 1,
-                            into: &result,
-                            leading: (isSquare: childNode.isVector, collapsePath: childPath)
-                        )
-                        continue
-                    }
-                    let scalar = childNode == nil ? scalarValue(element) : nil
-                    result.append(DictRow(
-                        id: childPath,
-                        label: "",
-                        helpLabel: part,
-                        indent: indent,
-                        buttonIsSquare: childNode?.isVector ?? false,
-                        leadingIconIsSquare: nextLeading?.isSquare,
-                        leadingCollapsePath: nextLeading?.collapsePath,
-                        node: childNode,
-                        valueIcon: scalar?.icon,
-                        valueText: scalar?.text,
-                        isExpanded: false
-                    ))
-                    nextLeading = nil
-                }
-            }
-        }
-
         var result: [DictRow] = []
-        collect(node: .object(object), path: [], indent: 0, into: &result)
+        collectRows(node: .object(object), path: [], indent: 0, expandedPaths: expandedPaths, into: &result)
         return result
     }
 
@@ -153,57 +34,8 @@ struct ContentView: View {
 
     private func expandAll() {
         var paths: Set<[String]> = []
-        func collect(node: DictNode?, path: [String]) {
-            guard let node else { return }
-            switch node {
-            case .object(let object):
-                guard let value = object.value else { return }
-                for entry in value {
-                    let key = String(entry.first)
-                    let childPath = path + [key]
-                    let subObject = vops.Dict.getObject(object, std.string(key))
-                    let subVector = subObject.value == nil ? vops.Dict.getVector(object, std.string(key)) : DictVectorOptional()
-                    let childNode: DictNode? = subObject.value != nil
-                        ? .object(subObject)
-                        : (subVector.value != nil ? .vector(subVector) : nil)
-                    if childNode != nil {
-                        paths.insert(childPath)
-                        collect(node: childNode, path: childPath)
-                    }
-                }
-            case .vector(let vector):
-                guard let elements = vector.value else { return }
-                for (index, element) in elements.enumerated() {
-                    let part = "[\(index)]"
-                    let childPath = path + [part]
-                    let subObject = vops.Dict.getObject(element)
-                    let subVector = subObject.value == nil ? vops.Dict.getVector(element) : DictVectorOptional()
-                    let childNode: DictNode? = subObject.value != nil
-                        ? .object(subObject)
-                        : (subVector.value != nil ? .vector(subVector) : nil)
-                    if childNode != nil {
-                        paths.insert(childPath)
-                        collect(node: childNode, path: childPath)
-                    }
-                }
-            }
-        }
-        collect(node: .object(object), path: [])
+        NodeClassifier.allExpandablePaths(node: .object(object), path: [], into: &paths)
         expandedPaths = paths
-    }
-
-    private func draftID(_ path: [String]) -> String {
-        path.joined(separator: "\u{1}")
-    }
-
-    private func pointer(for path: [String]) -> String {
-        path.map { component in
-            let raw = component.hasPrefix("[") && component.hasSuffix("]")
-                ? String(component.dropFirst().dropLast())
-                : component
-            let escaped = raw.replacingOccurrences(of: "~", with: "~0").replacingOccurrences(of: "/", with: "~1")
-            return "/" + escaped
-        }.joined()
     }
 
     private func replaceRoot(_ newRoot: rfl.Generic) {
@@ -274,34 +106,22 @@ struct ContentView: View {
     }
 
     private func keyBinding(for row: DictRow) -> Binding<String> {
-        let id = draftID(row.id)
+        let id = NodePaths.draftID(row.id)
         return Binding(
             get: { self.keyDrafts[id] ?? row.label },
             set: { self.keyDrafts[id] = $0 }
         )
     }
 
-    private func isValidNumericDraft(_ text: String, isFloating: Bool) -> Bool {
-        var chars = Array(text)
-        if let first = chars.first, first == "-" || first == "+" {
-            chars.removeFirst()
-        }
-        if isFloating, let dot = chars.firstIndex(of: ".") {
-            let before = chars[..<dot]
-            let after = chars[chars.index(after: dot)...]
-            return before.allSatisfy { $0 >= "0" && $0 <= "9" }
-                && after.allSatisfy { $0 >= "0" && $0 <= "9" }
-        }
-        return chars.allSatisfy { $0 >= "0" && $0 <= "9" }
-    }
-
     private func valueBinding(for row: DictRow) -> Binding<String> {
-        let id = draftID(row.id)
+        let id = NodePaths.draftID(row.id)
         return Binding(
             get: { self.valueDrafts[id] ?? row.valueText ?? "" },
             set: { newValue in
-                if row.valueIcon == "number" || row.valueIcon == "number.circle" {
-                    guard self.isValidNumericDraft(newValue, isFloating: row.valueIcon == "number.circle") else { return }
+                if let icon = row.valueIcon,
+                   icon == "number" || icon == "number.circle",
+                   !ScalarNode.isValidNumericDraft(newValue, isFloating: icon == "number.circle") {
+                    return
                 }
                 self.valueDrafts[id] = newValue
                 self.commitValue(for: row, text: newValue)
@@ -314,101 +134,60 @@ struct ContentView: View {
         commitValue(for: row, text: row.valueText == "true" ? "false" : "true")
     }
 
-    private func makeElement(type: String) -> rfl.Generic? {
-        switch type {
-        case "object": return dictEmptyObject()
-        case "vector": return dictEmptyVector()
-        case "string": return dictString(std.string(""))
-        case "bool": return dictBool(false)
-        case "number": return dictNumber(0)
-        case "double": return dictDouble(0.0)
-        default: return nil
-        }
-    }
-
     private func addElement(to row: DictRow, type: String) {
-        guard case .vector = row.node, let root, let element = makeElement(type: type) else { return }
-        let path = pointer(for: row.id)
-        guard let existing = vops.Dict.find_pointer(root, std.string(path)).value,
-              let vector = vops.Dict.getVector(existing).value else { return }
-        guard let updated = vops.Dict.set_at_pointer(root, std.string(path), dictAppend(vector, element)).value else { return }
+        guard let root, let updated = VectorNode.addElement(root: root, row: row, type: type) else { return }
         replaceRoot(updated)
     }
 
     private func addMember(to row: DictRow, type: String) {
-        guard row.valueText == "{}", let root, let element = makeElement(type: type) else { return }
-        let path = pointer(for: row.id)
-        guard let existing = vops.Dict.find_pointer(root, std.string(path)).value,
-              let object = vops.Dict.getObject(existing).value else { return }
-        let member = dictInsertMember(object, std.string("name"), element)
-        guard let updated = vops.Dict.set_at_pointer(root, std.string(path), dictObject(member)).value else { return }
+        guard let root, let updated = ObjectNode.addMember(root: root, path: row.id, type: type) else { return }
         replaceRoot(updated)
         expandedPaths.insert(row.id)
     }
 
-    private func addMenu(help: String, onSelect: @escaping (String) -> Void) -> some View {
-        Menu {
-            Button("object") { onSelect("object") }
-            Button("vector") { onSelect("vector") }
-            Button("string") { onSelect("string") }
-            Button("bool") { onSelect("bool") }
-            Button("number") { onSelect("number") }
-            Button("double") { onSelect("double") }
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .frame(width: 14, height: 14)
-                .contentShape(Rectangle())
+    private func requestDelete(_ row: DictRow) {
+        if row.node?.hasSubItems == true, confirmDeleteGroupItems {
+            skipDeleteConfirmation = false
+            pendingDelete = row
+        } else {
+            deleteRow(row)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .help(help)
+    }
+
+    private func deleteRow(_ row: DictRow) {
+        guard let root else { return }
+        let updated: rfl.Generic?
+        if let last = row.id.last, last.hasPrefix("["), last.hasSuffix("]"),
+           let index = Int(last.dropFirst().dropLast()) {
+            updated = VectorNode.removeElement(root: root, parentPath: Array(row.id.dropLast()), index: index)
+        } else if !row.id.isEmpty {
+            updated = ObjectNode.removeKey(root: root, parentPath: Array(row.id.dropLast()), key: row.id[row.id.count - 1])
+        } else {
+            return
+        }
+        guard let updated else { return }
+        replaceRoot(updated)
+        let id = NodePaths.draftID(row.id)
+        keyDrafts = keyDrafts.filter { $0.key != id && !$0.key.hasPrefix(id + "\u{1}") }
+        valueDrafts = valueDrafts.filter { $0.key != id && !$0.key.hasPrefix(id + "\u{1}") }
+        expandedPaths = expandedPaths.filter { !$0.starts(with: row.id) }
     }
 
     private func commitKey(for row: DictRow, text: String) {
         guard !text.isEmpty, text != row.label, !row.id.isEmpty, let root else { return }
         let parentPath = Array(row.id.dropLast())
         let oldKey = row.id[row.id.count - 1]
-        let parentPointer = pointer(for: parentPath)
-        let parentObject: DictObjectOptional = parentPath.isEmpty
-            ? vops.Dict.getObject(root)
-            : vops.Dict.getObject(vops.Dict.find_pointer(root, std.string(parentPointer)))
-        guard let parent = parentObject.value else { return }
-        let renamed = dictRenameKey(parent, std.string(oldKey), std.string(text))
-        let updated: rfl.Generic? = parentPath.isEmpty
-            ? dictObject(renamed)
-            : vops.Dict.set_at_pointer(root, std.string(parentPointer), dictObject(renamed)).value
-        guard let updated else { return }
+        guard let updated = ObjectNode.renameKey(root: root, parentPath: parentPath, oldKey: oldKey, newKey: text) else { return }
         replaceRoot(updated)
-        keyDrafts.removeValue(forKey: draftID(row.id))
-        keyDrafts[draftID(parentPath + [text])] = text
+        keyDrafts.removeValue(forKey: NodePaths.draftID(row.id))
+        keyDrafts[NodePaths.draftID(parentPath + [text])] = text
         expandedPaths = Set(expandedPaths.map { path in
             path.starts(with: row.id) ? parentPath + [text] + path.dropFirst(row.id.count) : path
         })
     }
 
     private func commitValue(for row: DictRow, text: String) {
-        guard text != row.valueText, let root, let icon = row.valueIcon else { return }
-        let newValue: rfl.Generic?
-        switch icon {
-        case "textformat":
-            newValue = dictString(std.string(text))
-        case "number":
-            guard let number = Int64(text) else { return }
-            newValue = dictNumber(number)
-        case "checkmark.seal":
-            guard text == "true" || text == "false" else { return }
-            newValue = dictBool(text == "true")
-        case "number.circle":
-            guard let number = Double(text) else { return }
-            newValue = dictDouble(number)
-        default:
-            return
-        }
-        guard let newValue,
-              let updated = vops.Dict.set_at_pointer(root, std.string(pointer(for: row.id)), newValue).value
-        else { return }
+        guard let root, let updated = ScalarNode.commit(root: root, row: row, text: text) else { return }
         replaceRoot(updated)
     }
 
@@ -482,6 +261,40 @@ struct ContentView: View {
                 isDirty = false
             }
         }
+        .sheet(isPresented: Binding(
+            get: { pendingDelete != nil },
+            set: { if !$0 { pendingDelete = nil; skipDeleteConfirmation = false } }
+        )) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Delete \(pendingDelete?.helpLabel ?? "")?")
+                    .font(.headline)
+                Text("This item and all of its sub-items will be removed.")
+                    .foregroundStyle(.secondary)
+                Toggle("I want to be reckless", isOn: $skipDeleteConfirmation)
+                HStack {
+                    Spacer()
+                    Button("Cancel", role: .cancel) {
+                        pendingDelete = nil
+                        skipDeleteConfirmation = false
+                    }
+                    .buttonStyle(.glass)
+                    Button("Delete", role: .destructive) {
+                        if skipDeleteConfirmation {
+                            confirmDeleteGroupItems = false
+                        }
+                        if let row = pendingDelete {
+                            deleteRow(row)
+                        }
+                        pendingDelete = nil
+                        skipDeleteConfirmation = false
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(.red)
+                }
+            }
+            .padding(20)
+            .frame(width: 360)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -489,12 +302,14 @@ struct ContentView: View {
                 } label: {
                     Label("Save", systemImage: "square.and.arrow.down")
                 }
+                .buttonStyle(.glass)
                 .disabled(!isDirty)
                 Button {
                     expandAll()
                 } label: {
                     Label("Expand All", systemImage: "arrowtriangle.down.square")
                 }
+                .buttonStyle(.glass)
                 Menu {
                     Button("Smaller") {
                         fontSize = max(10, fontSize - 1)
@@ -508,9 +323,17 @@ struct ContentView: View {
                 } label: {
                     Label("Font Size", systemImage: "textformat.size")
                 }
+                .buttonStyle(.glass)
                 Toggle(isOn: $isMonospaced) {
                     Label("Monospaced", systemImage: "chevron.left.forwardslash.chevron.right")
                 }
+                .toggleStyle(.button)
+                .buttonStyle(.glass)
+                Toggle(isOn: $aiHelpMode) {
+                    Label("AI Help Mode", systemImage: "sparkles")
+                }
+                .toggleStyle(.button)
+                .buttonStyle(.glass)
             }
         }
     }
@@ -520,115 +343,93 @@ struct ContentView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(rows) { row in
                     HStack(alignment: .center, spacing: 8) {
-                        let fill = row.node == nil ? Color.secondary.opacity(0.25) : Color.secondary
-                        if let leadingIsSquare = row.leadingIconIsSquare {
-                            Button {
-                                if let path = row.leadingCollapsePath {
-                                    expandedPaths.remove(path)
+                        if let leadingIsSquare = row.leadingIconIsSquare, let leadingPath = row.leadingCollapsePath {
+                            aiDraggable(row, "leadingCollapse") {
+                                Button {
+                                    expandedPaths.remove(leadingPath)
+                                } label: {
+                                    Image(systemName: leadingIsSquare ? "chevron.down.square" : "chevron.down.circle")
+                                        .font(.system(size: 14))
                                 }
-                            } label: {
-                                Group {
-                                    if leadingIsSquare {
-                                        Rectangle()
-                                            .fill(Color.secondary)
-                                            .frame(width: 10, height: 5)
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                                .help("Collapse vector element")
+                            }
+                        }
+
+                        if row.node != nil {
+                            aiDraggable(row, "expandButton") {
+                                Button {
+                                    if row.isExpanded {
+                                        expandedPaths.remove(row.id)
                                     } else {
-                                        Ellipse()
-                                            .fill(Color.secondary)
-                                            .frame(width: 10, height: 5)
+                                        expandedPaths.insert(row.id)
                                     }
+                                } label: {
+                                    let shape = row.buttonIsSquare ? "square" : "circle"
+                                    let chevron = row.isExpanded ? "chevron.down" : "chevron.right"
+                                    Image(systemName: "\(chevron).\(shape)")
+                                        .font(.system(size: 14))
                                 }
-                                .rotationEffect(.degrees(90))
-                                .frame(width: 16, height: 16)
-                                .contentShape(Rectangle())
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                                .help(row.isExpanded ? "Collapse \(row.helpLabel)" : "Expand \(row.helpLabel)")
                             }
-                            .buttonStyle(.plain)
-                            .help("Collapse vector element")
-                            .padding(.trailing, -10)
+                        } else if let valueIcon = row.valueIcon {
+                            aiDraggable(row, "valueIcon") {
+                                Image(systemName: valueIcon)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 16, height: 16)
+                                    .help(ScalarNode.iconHelp(valueIcon))
+                            }
                         }
-                        Button {
-                            if row.isExpanded {
-                                expandedPaths.remove(row.id)
-                            } else {
-                                expandedPaths.insert(row.id)
-                            }
-                        } label: {
-                            Group {
-                                if row.buttonIsSquare {
-                                    Rectangle()
-                                        .fill(fill)
-                                        .frame(width: 10, height: 5)
-                                } else {
-                                    Ellipse()
-                                        .fill(fill)
-                                        .frame(width: 10, height: 5)
-                                }
-                            }
-                            .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
-                            .frame(width: 20, height: 15)
-                            .contentShape(Rectangle())
-                            .animation(.easeInOut(duration: 0.15), value: row.isExpanded)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(row.node == nil)
-                        .help(row.node == nil ? "\(row.helpLabel) has no sub-nodes" : (row.isExpanded ? "Collapse \(row.helpLabel)" : "Expand \(row.helpLabel)"))
 
                         if !row.label.isEmpty {
-                            TextField("", text: keyBinding(for: row), onCommit: {
-                                commitKey(for: row, text: keyDrafts[draftID(row.id)] ?? row.label)
-                            })
-                            .font(editorFont)
-                            .textFieldStyle(.plain)
-                            .fixedSize()
-                        }
-
-                        if !row.label.isEmpty, case .vector = row.node {
-                            addMenu(help: "Add element to \(row.helpLabel)") { addElement(to: row, type: $0) }
-                        }
-
-                        if let valueText = row.valueText {
-                            if let valueIcon = row.valueIcon {
-                                if valueIcon == "checkmark.seal" {
-                                    Button {
-                                        toggleBool(for: row)
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: valueText == "true" ? "checkmark.square.fill" : "square")
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(.secondary)
-                                            Text(valueText)
-                                                .font(editorFont)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Toggle boolean value")
-                                } else {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: valueIcon)
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(.secondary)
-                                            .help(valueIcon == "textformat" ? "String value" : "Numeric value")
-                                        TextField("", text: valueBinding(for: row))
-                                            .font(editorFont)
-                                            .textFieldStyle(.plain)
-                                            .foregroundStyle(.secondary)
-                                            .fixedSize()
-                                    }
-                                }
-                            } else {
-                                HStack(spacing: 4) {
-                                    Text(valueText)
-                                        .font(editorFont)
-                                        .foregroundStyle(.secondary)
-                                    if !row.label.isEmpty {
-                                        addMenu(help: "Add member to \(row.helpLabel)") { addMember(to: row, type: $0) }
-                                    }
-                                }
+                            aiDraggable(row, "key") {
+                                TextField("", text: keyBinding(for: row), onCommit: {
+                                    commitKey(for: row, text: keyDrafts[NodePaths.draftID(row.id)] ?? row.label)
+                                })
+                                .font(editorFont)
+                                .textFieldStyle(.plain)
+                                .foregroundStyle(.blue)
+                                .fixedSize()
+                                .padding(.leading, row.valueIcon == nil ? 0 : 22)
                             }
+                        }
+
+                        ScalarValueView(
+                            row: row,
+                            draft: valueBinding(for: row),
+                            font: editorFont,
+                            aiHelpMode: aiHelpMode,
+                            layout: layout
+                        ) {
+                            toggleBool(for: row)
                         }
 
                         Spacer(minLength: 0)
+
+                        if !row.label.isEmpty, case .vector = row.node {
+                            aiDraggable(row, "addButton") {
+                                NodeAddMenu(help: "Add element to \(row.helpLabel)") { addElement(to: row, type: $0) }
+                            }
+                        } else if !row.label.isEmpty, isObjectRow(row) {
+                            aiDraggable(row, "addButton") {
+                                NodeAddMenu(help: "Add member to \(row.helpLabel)") { addMember(to: row, type: $0) }
+                            }
+                        }
+
+                        aiDraggable(row, "deleteButton") {
+                            Button(role: .destructive) {
+                                requestDelete(row)
+                            } label: {
+                                Image(systemName: "minus")
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .help("Delete \(row.helpLabel)")
+                        }
                     }
                     .padding(.leading, row.leadingPadding)
                     .padding(.trailing, 12)
@@ -639,6 +440,16 @@ struct ContentView: View {
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(editorBackground)
+    }
+
+    private func isObjectRow(_ row: DictRow) -> Bool {
+        if row.valueText == "{}" { return true }
+        if case .object = row.node { return true }
+        return false
+    }
+
+    private func aiDraggable<Content: View>(_ row: DictRow, _ kind: String, @ViewBuilder content: () -> Content) -> some View {
+        content().aiDraggable(row, kind, layout: layout, enabled: aiHelpMode)
     }
 
     private var editorBackground: Color {
@@ -697,7 +508,3 @@ private final class ClosePromptDelegate: NSObject, NSWindowDelegate {
     }
 }
 #endif
-
-#Preview {
-    ContentView(document: .constant(TextFile()), fileURL: nil)
-}

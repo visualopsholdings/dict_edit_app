@@ -282,5 +282,10 @@ struct DictEditApp: App {
         DocumentGroup(newDocument: TextFile()) { configuration in
             ContentView(document: configuration.$document, fileURL: configuration.fileURL)
         }
+        #if os(macOS)
+        Settings {
+            SettingsView()
+        }
+        #endif
     }
 }
