@@ -4,16 +4,96 @@ import UniformTypeIdentifiers
 import AppKit
 #endif
 
+final class DocumentMemory {
+    static let shared = DocumentMemory()
+
+    private let lock = NSLock()
+    private var texts: [UUID: String] = [:]
+    private var prompts: [UUID: () -> Bool] = [:]
+    private var lastCancel = Date.distantPast
+
+    func text(for id: UUID, fallback: String) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return texts[id] ?? fallback
+    }
+
+    func setText(_ text: String, for id: UUID) {
+        lock.lock()
+        texts[id] = text
+        lock.unlock()
+    }
+
+    func clear(for id: UUID) {
+        lock.lock()
+        texts.removeValue(forKey: id)
+        prompts.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    func markSaved(for id: UUID) {
+        lock.lock()
+        prompts.removeValue(forKey: id)
+        lock.unlock()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .documentDidSave, object: id)
+        }
+    }
+
+    func setDirty(_ dirty: Bool, for id: UUID, prompt: @escaping () -> Bool) {
+        lock.lock()
+        if dirty {
+            prompts[id] = prompt
+        } else {
+            prompts.removeValue(forKey: id)
+        }
+        lock.unlock()
+    }
+
+    func cancelAll() {
+        lock.lock()
+        lastCancel = Date()
+        lock.unlock()
+    }
+
+    func promptAll() -> Bool {
+        lock.lock()
+        let pending = Array(prompts.values)
+        let recentlyCancelled = Date().timeIntervalSince(lastCancel) < 1
+        lock.unlock()
+        guard !pending.isEmpty else { return true }
+        if recentlyCancelled { return false }
+        for prompt in pending {
+            if !prompt() {
+                cancelAll()
+                return false
+            }
+        }
+        return true
+    }
+}
+
 struct TextFile: FileDocument {
     static var readableContentTypes: [UTType] { [ .json ] }
 
+    let id = UUID()
+    var text = "{}"
+
     init() {}
 
-    init(configuration: ReadConfiguration) throws {}
+    init(configuration: ReadConfiguration) throws {
+        text = String(data: configuration.file.regularFileContents ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+    }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        Data("{}".utf8).fileWrapper()
+        let contents = DocumentMemory.shared.text(for: id, fallback: text)
+        DocumentMemory.shared.markSaved(for: id)
+        return Data(contents.utf8).fileWrapper()
     }
+}
+
+extension Notification.Name {
+    static let documentDidSave = Notification.Name("documentDidSave")
 }
 
 extension Data {
@@ -182,6 +262,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         OpenDocumentsStore.shared.restoreWithDocumentController()
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        DocumentMemory.shared.promptAll() ? .terminateNow : .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         OpenDocumentsStore.shared.prepareForTermination()
     }
@@ -196,7 +280,7 @@ struct DictEditApp: App {
 
     var body: some Scene {
         DocumentGroup(newDocument: TextFile()) { configuration in
-            ContentView(fileURL: configuration.fileURL)
+            ContentView(document: configuration.$document, fileURL: configuration.fileURL)
         }
     }
 }
