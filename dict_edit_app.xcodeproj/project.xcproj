@@ -49,8 +49,8 @@
         "GENERATE_INFOPLIST_FILE": "YES",
         "HEADER_SEARCH_PATHS": [
           "$(inherited)",
-          "/Users/paul/Dev/dict/include",
-          "/Users/paul/Dev/dict/build-debug/_deps/dates-src/include",
+          "$HOME/Dev/dict/include",
+          "$HOME/Dev/dict/build-debug/_deps/dates-src/include",
           "/usr/local/include",
         ],
         "INFOPLIST_FILE": "dict-edit-app-Info.plist",
@@ -64,6 +64,7 @@
         "INFOPLIST_KEY_UIStatusBarStyle[sdk=iphonesimulator*]": "UIStatusBarStyleDefault",
         "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad": "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight",
         "INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone": "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight",
+        "IPHONEOS_DEPLOYMENT_TARGET": "26.6",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
           "/usr/local/lib",
@@ -71,10 +72,11 @@
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "LIBRARY_SEARCH_PATHS": [
           "$(inherited)",
-          "/Users/paul/Dev/dict/build-debug",
-          "/Users/paul/Dev/dict/build-debug/_deps/dates-build",
+          "$HOME/Dev/dict/build-debug",
+          "$HOME/Dev/dict/build-debug/_deps/dates-build",
           "/usr/local/lib",
         ],
+        "MACOSX_DEPLOYMENT_TARGET": "26.6",
         "MARKETING_VERSION": "1.0",
         "OTHER_LDFLAGS": [
           "$(inherited)",
@@ -105,6 +107,7 @@
         "SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY": "YES",
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "1,2,7",
+        "XROS_DEPLOYMENT_TARGET": "26.6",
       },
     },
   ],
