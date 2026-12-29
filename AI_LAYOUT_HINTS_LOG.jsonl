@@ -9,3 +9,7 @@
 {"rowLabel":"count","rowHelpLabel":"count","kind":"key","x":44.65625,"timestamp":"2026-12-28T23:15:04Z","rowID":["count"],"y":0}
 {"rowLabel":"count","rowHelpLabel":"count","kind":"value","x":39.02734375,"timestamp":"2026-12-28T23:15:10Z","rowID":["count"],"y":0}
 {"rowLabel":"count","rowHelpLabel":"count","kind":"key","x":46.6953125,"timestamp":"2026-12-28T23:15:11Z","rowID":["count"],"y":0}
+{"rowLabel":"count","kind":"valueIcon","x":8.8515625,"y":0,"rowID":["count"],"rowHelpLabel":"count","timestamp":"2026-12-29T21:23:44Z"}
+{"y":0,"rowID":["zzxczxczx"],"rowLabel":"zzxczxczx","timestamp":"2026-12-29T21:26:46Z","rowHelpLabel":"zzxczxczx","kind":"key","x":10.82421875}
+{"rowID":["items"],"kind":"key","y":0,"timestamp":"2026-12-29T21:26:50Z","rowHelpLabel":"items","rowLabel":"items","x":10.8203125}
+{"rowLabel":"name","timestamp":"2026-12-29T21:31:53Z","x":-19.21875,"y":0,"rowHelpLabel":"name","kind":"expandButton","rowID":["zzxczxczx","name"]}

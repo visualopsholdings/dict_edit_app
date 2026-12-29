@@ -8,6 +8,7 @@ struct ContentView: View {
     @State private var root: rfl.Generic?
     @State private var keyDrafts: [String: String] = [:]
     @State private var valueDrafts: [String: String] = [:]
+    @State private var keyOrders: [String: [String]] = [:]
     @State private var isDirty = false
     @State private var pendingDelete: DictRow?
     @State private var skipDeleteConfirmation = false
@@ -18,13 +19,17 @@ struct ContentView: View {
     @AppStorage("editorFontSize") private var storedFontSize: Double = 16
     @State private var aiHelpMode = false
     @StateObject private var layout = LayoutHintStore()
+    @State private var undoModel = UndoModel()
+    @State private var canUndo = false
+    @State private var canRedo = false
+    @Environment(\.undoManager) private var undoManager
     @Environment(\.openDocument) private var openDocument
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
     private var rows: [DictRow] {
         var result: [DictRow] = []
-        collectRows(node: .object(object), path: [], indent: 0, expandedPaths: expandedPaths, into: &result)
+        collectRows(node: .object(object), path: [], indent: 0, expandedPaths: expandedPaths, keyOrders: keyOrders, into: &result)
         return result
     }
 
@@ -38,7 +43,68 @@ struct ContentView: View {
         expandedPaths = paths
     }
 
-    private func replaceRoot(_ newRoot: rfl.Generic) {
+    private func snapshot() -> UndoModel.Snapshot {
+        UndoModel.Snapshot(
+            root: root,
+            expandedPaths: expandedPaths,
+            keyDrafts: keyDrafts,
+            valueDrafts: valueDrafts,
+            keyOrders: keyOrders,
+            isDirty: isDirty
+        )
+    }
+
+    private func syncUndoState() {
+        canUndo = undoManager?.canUndo ?? false
+        canRedo = undoManager?.canRedo ?? false
+    }
+
+    private func rememberKeyOrder(path: [String], in root: rfl.Generic) {
+        guard let parent = NodePaths.parent(in: root, for: path),
+              let object = vops.Dict.getObject(parent).value else { return }
+        let key = NodePaths.draftID(path)
+        guard keyOrders[key] == nil else { return }
+        keyOrders[key] = object.map { String($0.first) }
+    }
+
+    private func applySnapshot(_ snapshot: UndoModel.Snapshot) {
+        root = snapshot.root
+        object = snapshot.root.map { vops.Dict.getObject($0) } ?? DictObjectOptional()
+        expandedPaths = snapshot.expandedPaths
+        keyDrafts = snapshot.keyDrafts
+        valueDrafts = snapshot.valueDrafts
+        keyOrders = snapshot.keyOrders
+        isDirty = snapshot.isDirty
+        if let root = snapshot.root {
+            let text = String(vops.Dict.toString(root, true, std.string(".json")))
+            DocumentMemory.shared.setText(text, for: document.id)
+        } else {
+            DocumentMemory.shared.clear(for: document.id)
+        }
+        DocumentMemory.shared.setDirty(isDirty, for: document.id) {
+            self.confirmClose()
+        }
+        syncUndoState()
+    }
+
+    private func registerUndo(before: UndoModel.Snapshot, name: String) {
+        undoModel.undoManager = undoManager
+        undoModel.onRestore = { snapshot in
+            applySnapshot(snapshot)
+        }
+        undoModel.registerUndo(before: before, after: snapshot(), name: name)
+        syncUndoState()
+    }
+
+    private func replaceRoot(_ newRoot: rfl.Generic, undoName: String? = nil) {
+        let before = undoName == nil ? nil : snapshot()
+        applyRoot(newRoot)
+        if let undoName, let before {
+            registerUndo(before: before, name: undoName)
+        }
+    }
+
+    private func applyRoot(_ newRoot: rfl.Generic) {
         root = newRoot
         object = vops.Dict.getObject(newRoot)
         let text = String(vops.Dict.toString(newRoot, true, std.string(".json")))
@@ -57,6 +123,7 @@ struct ContentView: View {
             document.text = text
             DocumentMemory.shared.clear(for: document.id)
             isDirty = false
+            DocumentMemory.shared.setDirty(false, for: document.id) { self.confirmClose() }
         } catch {
             let alert = NSAlert(error: error)
             alert.messageText = "Could not save"
@@ -68,11 +135,14 @@ struct ContentView: View {
         if let fileURL, let parsed = vops.Dict.parseFile(std.string(fileURL.path), false).value {
             root = parsed
             object = vops.Dict.getObject(parsed)
+            keyOrders = NodeClassifier.initialKeyOrders(node: .object(object))
         }
         DocumentMemory.shared.clear(for: document.id)
         isDirty = false
         keyDrafts = [:]
         valueDrafts = [:]
+        undoManager?.removeAllActions()
+        syncUndoState()
     }
 
     private func confirmClose() -> Bool {
@@ -136,12 +206,19 @@ struct ContentView: View {
 
     private func addElement(to row: DictRow, type: String) {
         guard let root, let updated = VectorNode.addElement(root: root, row: row, type: type) else { return }
-        replaceRoot(updated)
+        replaceRoot(updated, undoName: "Add Element")
     }
 
     private func addMember(to row: DictRow, type: String) {
         guard let root, let updated = ObjectNode.addMember(root: root, path: row.id, type: type) else { return }
-        replaceRoot(updated)
+        rememberKeyOrder(path: row.id, in: root)
+        let orderKey = NodePaths.draftID(row.id)
+        if var order = keyOrders[orderKey],
+           let parent = NodePaths.parent(in: updated, for: row.id) {
+            let newKey = NodeClassifier.objectKeys(vops.Dict.getObject(parent)).first(where: { !order.contains($0) })
+            if let newKey { order.append(newKey); keyOrders[orderKey] = order }
+        }
+        replaceRoot(updated, undoName: "Add Member")
         expandedPaths.insert(row.id)
     }
 
@@ -156,39 +233,68 @@ struct ContentView: View {
 
     private func deleteRow(_ row: DictRow) {
         guard let root else { return }
+        let parentPath = Array(row.id.dropLast())
+        if !row.id.isEmpty, let last = row.id.last, !(last.hasPrefix("[") && last.hasSuffix("]")) {
+            rememberKeyOrder(path: parentPath, in: root)
+        }
         let updated: rfl.Generic?
         if let last = row.id.last, last.hasPrefix("["), last.hasSuffix("]"),
            let index = Int(last.dropFirst().dropLast()) {
-            updated = VectorNode.removeElement(root: root, parentPath: Array(row.id.dropLast()), index: index)
+            updated = VectorNode.removeElement(root: root, parentPath: parentPath, index: index)
         } else if !row.id.isEmpty {
-            updated = ObjectNode.removeKey(root: root, parentPath: Array(row.id.dropLast()), key: row.id[row.id.count - 1])
+            let key = row.id[row.id.count - 1]
+            updated = ObjectNode.removeKey(root: root, parentPath: parentPath, key: key)
         } else {
             return
         }
         guard let updated else { return }
-        replaceRoot(updated)
+        if !row.id.isEmpty, let last = row.id.last, !(last.hasPrefix("[") && last.hasSuffix("]")) {
+            let key = row.id[row.id.count - 1]
+            let parentOrderKey = NodePaths.draftID(parentPath)
+            keyOrders[parentOrderKey] = (keyOrders[parentOrderKey] ?? []).filter { $0 != key }
+        }
+        replaceRoot(updated, undoName: "Delete Item")
         let id = NodePaths.draftID(row.id)
         keyDrafts = keyDrafts.filter { $0.key != id && !$0.key.hasPrefix(id + "\u{1}") }
         valueDrafts = valueDrafts.filter { $0.key != id && !$0.key.hasPrefix(id + "\u{1}") }
         expandedPaths = expandedPaths.filter { !$0.starts(with: row.id) }
+        keyOrders = keyOrders.filter { !$0.key.hasPrefix(id == "" ? "\u{0}" : id) }
     }
 
     private func commitKey(for row: DictRow, text: String) {
+        let oldID = NodePaths.draftID(row.id)
+        keyDrafts.removeValue(forKey: oldID)
         guard !text.isEmpty, text != row.label, !row.id.isEmpty, let root else { return }
         let parentPath = Array(row.id.dropLast())
         let oldKey = row.id[row.id.count - 1]
+        rememberKeyOrder(path: parentPath, in: root)
         guard let updated = ObjectNode.renameKey(root: root, parentPath: parentPath, oldKey: oldKey, newKey: text) else { return }
-        replaceRoot(updated)
-        keyDrafts.removeValue(forKey: NodePaths.draftID(row.id))
-        keyDrafts[NodePaths.draftID(parentPath + [text])] = text
+
+        let before = UndoModel.Snapshot(root: self.root, expandedPaths: expandedPaths, keyDrafts: keyDrafts, valueDrafts: valueDrafts, keyOrders: keyOrders, isDirty: isDirty)
+
+        applyRoot(updated)
+        let parentOrderKey = NodePaths.draftID(parentPath)
+        keyOrders[parentOrderKey] = (keyOrders[parentOrderKey] ?? []).map { $0 == oldKey ? text : $0 }
+        keyOrders = Dictionary(uniqueKeysWithValues: keyOrders.map { key, value in
+            let prefix = oldID + "\u{1}"
+            if key == oldID { return (NodePaths.draftID(parentPath + [text]), value) }
+            if key.hasPrefix(prefix) { return (NodePaths.draftID(parentPath + [text]) + String(key.dropFirst(oldID.count)), value) }
+            return (key, value)
+        })
         expandedPaths = Set(expandedPaths.map { path in
             path.starts(with: row.id) ? parentPath + [text] + path.dropFirst(row.id.count) : path
         })
+        registerUndo(before: before, name: "Rename Key")
     }
 
     private func commitValue(for row: DictRow, text: String) {
+        let id = NodePaths.draftID(row.id)
+        valueDrafts.removeValue(forKey: id)
         guard let root, let updated = ScalarNode.commit(root: root, row: row, text: text) else { return }
-        replaceRoot(updated)
+        let before = UndoModel.Snapshot(root: self.root, expandedPaths: expandedPaths, keyDrafts: keyDrafts, valueDrafts: valueDrafts, keyOrders: keyOrders, isDirty: isDirty)
+
+        applyRoot(updated)
+        registerUndo(before: before, name: "Edit Value")
     }
 
     var body: some View {
@@ -201,6 +307,9 @@ struct ContentView: View {
             expandedPaths = []
             keyDrafts = [:]
             valueDrafts = [:]
+            keyOrders = [:]
+            undoManager?.removeAllActions()
+            syncUndoState()
             DocumentMemory.shared.clear(for: document.id)
             isDirty = false
             guard let fileURL else {
@@ -212,6 +321,7 @@ struct ContentView: View {
             if let generic = parsed.value {
                 root = generic
                 object = vops.Dict.getObject(generic)
+                keyOrders = NodeClassifier.initialKeyOrders(node: .object(object))
             } else {
                 root = nil
                 object = DictObjectOptional()
@@ -220,6 +330,15 @@ struct ContentView: View {
         .onAppear {
             fontSize = CGFloat(storedFontSize)
             installClosePrompt()
+            undoModel.undoManager = undoManager
+            undoModel.onRestore = { snapshot in
+                applySnapshot(snapshot)
+            }
+            syncUndoState()
+        }
+        .onChange(of: undoManager) { _, newValue in
+            undoModel.undoManager = newValue
+            syncUndoState()
         }
         .onChange(of: fontSize) { _, newValue in
             storedFontSize = Double(newValue)
@@ -298,6 +417,22 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
+                    undoManager?.undo()
+                    syncUndoState()
+                } label: {
+                    Label("Undo", systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(.glass)
+                .disabled(!canUndo)
+                Button {
+                    undoManager?.redo()
+                    syncUndoState()
+                } label: {
+                    Label("Redo", systemImage: "arrow.uturn.forward")
+                }
+                .buttonStyle(.glass)
+                .disabled(!canRedo)
+                Button {
                     saveInMemory()
                 } label: {
                     Label("Save", systemImage: "square.and.arrow.down")
@@ -343,20 +478,6 @@ struct ContentView: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(rows) { row in
                     HStack(alignment: .center, spacing: 8) {
-                        if let leadingIsSquare = row.leadingIconIsSquare, let leadingPath = row.leadingCollapsePath {
-                            aiDraggable(row, "leadingCollapse") {
-                                Button {
-                                    expandedPaths.remove(leadingPath)
-                                } label: {
-                                    Image(systemName: leadingIsSquare ? "chevron.down.square" : "chevron.down.circle")
-                                        .font(.system(size: 14))
-                                }
-                                .buttonStyle(.glass)
-                                .controlSize(.small)
-                                .help("Collapse vector element")
-                            }
-                        }
-
                         if row.node != nil {
                             aiDraggable(row, "expandButton") {
                                 Button {
@@ -375,26 +496,49 @@ struct ContentView: View {
                                 .controlSize(.small)
                                 .help(row.isExpanded ? "Collapse \(row.helpLabel)" : "Expand \(row.helpLabel)")
                             }
-                        } else if let valueIcon = row.valueIcon {
-                            aiDraggable(row, "valueIcon") {
-                                Image(systemName: valueIcon)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 16, height: 16)
-                                    .help(ScalarNode.iconHelp(valueIcon))
-                            }
-                        }
+                            .frame(width: 25, alignment: .leading)
 
-                        if !row.label.isEmpty {
-                            aiDraggable(row, "key") {
-                                TextField("", text: keyBinding(for: row), onCommit: {
-                                    commitKey(for: row, text: keyDrafts[NodePaths.draftID(row.id)] ?? row.label)
-                                })
-                                .font(editorFont)
-                                .textFieldStyle(.plain)
-                                .foregroundStyle(.blue)
-                                .fixedSize()
-                                .padding(.leading, row.valueIcon == nil ? 0 : 22)
+                            if !row.label.isEmpty {
+                                aiDraggable(row, "key") {
+                                    TextField("", text: keyBinding(for: row), onCommit: {
+                                        commitKey(for: row, text: keyDrafts[NodePaths.draftID(row.id)] ?? row.label)
+                                    })
+                                    .font(editorFont)
+                                    .textFieldStyle(.plain)
+                                    .foregroundStyle(.blue)
+                                    .fixedSize()
+                                }
+                                .padding(.leading, CGFloat(row.indent) * 20)
+                            } else if row.label.isEmpty {
+                                Text(row.helpLabel)
+                                    .font(editorFont)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.leading, CGFloat(row.indent) * 20)
+                            }
+                        } else {
+                            if let valueIcon = row.valueIcon {
+                                aiDraggable(row, "valueIcon") {
+                                    Image(systemName: valueIcon)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 16, height: 16)
+                                        .frame(width: 25, alignment: .leading)
+                                        .padding(.leading, 9)
+                                        .help(ScalarNode.iconHelp(valueIcon))
+                                }
+                            }
+
+                            if !row.label.isEmpty {
+                                aiDraggable(row, "key") {
+                                    TextField("", text: keyBinding(for: row), onCommit: {
+                                        commitKey(for: row, text: keyDrafts[NodePaths.draftID(row.id)] ?? row.label)
+                                    })
+                                    .font(editorFont)
+                                    .textFieldStyle(.plain)
+                                    .foregroundStyle(.blue)
+                                    .fixedSize()
+                                    .padding(.leading, row.valueIcon == nil ? 0 : 22)
+                                }
                             }
                         }
 
@@ -411,13 +555,9 @@ struct ContentView: View {
                         Spacer(minLength: 0)
 
                         if !row.label.isEmpty, case .vector = row.node {
-                            aiDraggable(row, "addButton") {
-                                NodeAddMenu(help: "Add element to \(row.helpLabel)") { addElement(to: row, type: $0) }
-                            }
+                            VectorAddButton(row: row, aiHelpMode: aiHelpMode, layout: layout) { addElement(to: row, type: $0) }
                         } else if !row.label.isEmpty, isObjectRow(row) {
-                            aiDraggable(row, "addButton") {
-                                NodeAddMenu(help: "Add member to \(row.helpLabel)") { addMember(to: row, type: $0) }
-                            }
+                            ObjectAddButton(row: row, aiHelpMode: aiHelpMode, layout: layout) { addMember(to: row, type: $0) }
                         }
 
                         aiDraggable(row, "deleteButton") {
@@ -425,13 +565,14 @@ struct ContentView: View {
                                 requestDelete(row)
                             } label: {
                                 Image(systemName: "minus")
+                                    .frame(width: 12, height: 12)
                             }
                             .buttonStyle(.glass)
                             .controlSize(.small)
                             .help("Delete \(row.helpLabel)")
                         }
                     }
-                    .padding(.leading, row.leadingPadding)
+                    .padding(.leading, row.node == nil ? row.leadingPadding : 12)
                     .padding(.trailing, 12)
                     .padding(.vertical, 2)
                 }
