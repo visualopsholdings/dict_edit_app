@@ -77,12 +77,13 @@ struct TextFile: FileDocument {
     static var readableContentTypes: [UTType] { [ .json ] }
 
     let id = UUID()
-    var text = "{}"
+    var text = ""
 
     init() {}
 
     init(configuration: ReadConfiguration) throws {
-        text = String(data: configuration.file.regularFileContents ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+        let data = configuration.file.regularFileContents ?? Data()
+        text = String(data: data, encoding: .utf8) ?? ""
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {

@@ -27,9 +27,28 @@ struct ContentView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
+    private var rootNode: DictNode? {
+        guard let root else { return nil }
+        let obj = vops.Dict.getObject(root)
+        if obj.value != nil { return .object(obj) }
+        let vec = vops.Dict.getVector(root)
+        if vec.value != nil { return .vector(vec) }
+        return nil
+    }
+
+    private var isEmptyObjectRoot: Bool {
+        guard let root, let obj = vops.Dict.getObject(root).value else { return false }
+        return obj.isEmpty
+    }
+
+    private var isEmptyVectorRoot: Bool {
+        guard let root, vops.Dict.getObject(root).value == nil, let vec = vops.Dict.getVector(root).value else { return false }
+        return vec.isEmpty
+    }
+
     private var rows: [DictRow] {
         var result: [DictRow] = []
-        collectRows(node: .object(object), path: [], indent: 0, expandedPaths: expandedPaths, keyOrders: keyOrders, into: &result)
+        collectRows(node: rootNode ?? .object(object), path: [], indent: 0, expandedPaths: expandedPaths, keyOrders: keyOrders, into: &result)
         return result
     }
 
@@ -39,7 +58,7 @@ struct ContentView: View {
 
     private func expandAll() {
         var paths: Set<[String]> = []
-        NodeClassifier.allExpandablePaths(node: .object(object), path: [], into: &paths)
+        NodeClassifier.allExpandablePaths(node: rootNode ?? .object(object), path: [], into: &paths)
         expandedPaths = paths
     }
 
@@ -135,7 +154,15 @@ struct ContentView: View {
         if let fileURL, let parsed = vops.Dict.parseFile(std.string(fileURL.path), false).value {
             root = parsed
             object = vops.Dict.getObject(parsed)
-            keyOrders = NodeClassifier.initialKeyOrders(node: .object(object))
+            keyOrders = NodeClassifier.initialKeyOrders(node: rootNode ?? .object(object))
+            var paths: Set<[String]> = []
+            NodeClassifier.allExpandablePaths(node: rootNode ?? .object(object), path: [], into: &paths)
+            expandedPaths = paths
+        } else {
+            root = nil
+            object = DictObjectOptional()
+            keyOrders = [:]
+            expandedPaths = []
         }
         DocumentMemory.shared.clear(for: document.id)
         isDirty = false
@@ -205,21 +232,83 @@ struct ContentView: View {
     }
 
     private func addElement(to row: DictRow, type: String) {
-        guard let root, let updated = VectorNode.addElement(root: root, row: row, type: type) else { return }
+        guard let root,
+              let existing = vops.Dict.find_pointer(root, std.string(NodePaths.pointer(for: row.id))).value,
+              let vector = vops.Dict.getVector(existing).value,
+              let updated = VectorNode.addElement(root: root, row: row, type: type) else { return }
+        let newIndex = Int(dictVectorCount(vector))
         replaceRoot(updated, undoName: "Add Element")
+        expandedPaths.insert(row.id)
+        if type == "object" || type == "vector" {
+            expandedPaths.insert(row.id + ["[\(newIndex)]"])
+        }
     }
 
     private func addMember(to row: DictRow, type: String) {
         guard let root, let updated = ObjectNode.addMember(root: root, path: row.id, type: type) else { return }
         rememberKeyOrder(path: row.id, in: root)
         let orderKey = NodePaths.draftID(row.id)
+        var addedKey: String?
         if var order = keyOrders[orderKey],
            let parent = NodePaths.parent(in: updated, for: row.id) {
-            let newKey = NodeClassifier.objectKeys(vops.Dict.getObject(parent)).first(where: { !order.contains($0) })
-            if let newKey { order.append(newKey); keyOrders[orderKey] = order }
+            addedKey = NodeClassifier.objectKeys(vops.Dict.getObject(parent)).first(where: { !order.contains($0) })
+            if let addedKey { order.append(addedKey); keyOrders[orderKey] = order }
         }
         replaceRoot(updated, undoName: "Add Member")
         expandedPaths.insert(row.id)
+        if let addedKey, type == "object" || type == "vector" {
+            expandedPaths.insert(row.id + [addedKey])
+        }
+    }
+
+    private func clearRoot() {
+        let before = snapshot()
+        root = nil
+        object = DictObjectOptional()
+        keyOrders = [:]
+        expandedPaths = []
+        keyDrafts = [:]
+        valueDrafts = [:]
+        isDirty = true
+        DocumentMemory.shared.setText("", for: document.id)
+        DocumentMemory.shared.setDirty(true, for: document.id) { self.confirmClose() }
+        registerUndo(before: before, name: "Clear Root")
+    }
+
+    private func setRootContainer(type: String) {
+        guard let newRoot = NodeFactory.makeElement(type: type) else { return }
+        replaceRoot(newRoot, undoName: "Set Root")
+        keyOrders = type == "object" ? NodeClassifier.initialKeyOrders(node: .object(vops.Dict.getObject(newRoot))) : [:]
+        expandedPaths = (type == "object" || type == "vector") ? [[]] : []
+    }
+
+    private func addMemberToRoot(type: String) {
+        guard let root else { return }
+        guard let updated = ObjectNode.addMember(root: root, path: [], type: type) else { return }
+        rememberKeyOrder(path: [], in: root)
+        let orderKey = NodePaths.draftID([])
+        if var order = keyOrders[orderKey],
+           let parent = NodePaths.parent(in: updated, for: []) {
+            let newKey = NodeClassifier.objectKeys(vops.Dict.getObject(parent)).first(where: { !order.contains($0) })
+            if let newKey { order.append(newKey); keyOrders[orderKey] = order }
+        } else if keyOrders[orderKey] == nil,
+                  let parent = NodePaths.parent(in: updated, for: []) {
+            keyOrders[orderKey] = NodeClassifier.objectKeys(vops.Dict.getObject(parent))
+        }
+        replaceRoot(updated, undoName: "Add Root Member")
+        expandedPaths.insert([])
+    }
+
+    private func addElementToRoot(type: String) {
+        guard let root, let vector = vops.Dict.getVector(root).value,
+              let element = NodeFactory.makeElement(type: type) else { return }
+        let updated = dictAppend(vector, element)
+        replaceRoot(updated, undoName: "Add Element")
+        expandedPaths.insert([])
+        if type == "object" || type == "vector" {
+            let newIndex = Int(dictVectorCount(vector))
+            expandedPaths.insert(["[\(newIndex)]"])
+        }
     }
 
     private func requestDelete(_ row: DictRow) {
@@ -297,6 +386,16 @@ struct ContentView: View {
         registerUndo(before: before, name: "Edit Value")
     }
 
+    private func commitRootScalar(text: String) {
+        guard let root, let icon = ScalarNode.iconAndText(root)?.icon,
+              let newRoot = ScalarNode.newValue(from: text, icon: icon) else { return }
+        let before = snapshot()
+        replaceRoot(newRoot)
+        registerUndo(before: before, name: "Edit Root Value")
+    }
+
+
+
     var body: some View {
         VStack(spacing: 0) {
             editor
@@ -321,7 +420,10 @@ struct ContentView: View {
             if let generic = parsed.value {
                 root = generic
                 object = vops.Dict.getObject(generic)
-                keyOrders = NodeClassifier.initialKeyOrders(node: .object(object))
+                keyOrders = NodeClassifier.initialKeyOrders(node: rootNode ?? .object(object))
+                var paths: Set<[String]> = []
+                NodeClassifier.allExpandablePaths(node: rootNode ?? .object(object), path: [], into: &paths)
+                expandedPaths = paths
             } else {
                 root = nil
                 object = DictObjectOptional()
@@ -476,6 +578,130 @@ struct ContentView: View {
     private var editor: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if rows.isEmpty {
+                    if let root, let scalar = ScalarNode.iconAndText(root) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: scalar.icon)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 16, height: 16)
+                                .padding(.leading, 36)
+                                .frame(width: 52, alignment: .leading)
+                                .help(ScalarNode.iconHelp(scalar.icon))
+                            if scalar.icon == "checkmark.seal" {
+                                Toggle("", isOn: Binding(
+                                    get: { scalar.text == "true" },
+                                    set: { _ in commitRootScalar(text: scalar.text == "true" ? "false" : "true") }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .tint(.accentColor)
+                            } else {
+                                TextField("", text: Binding(
+                                    get: { scalar.text },
+                                    set: { newValue in
+                                        if scalar.icon == "number" || scalar.icon == "number.circle",
+                                           !ScalarNode.isValidNumericDraft(newValue, isFloating: scalar.icon == "number.circle") { return }
+                                        commitRootScalar(text: newValue)
+                                    }
+                                ))
+                                .font(editorFont)
+                                .textFieldStyle(.plain)
+                            }
+                            Spacer(minLength: 0)
+                            Button(role: .destructive) {
+                                clearRoot()
+                            } label: {
+                                Image(systemName: "minus")
+                                    .frame(width: 12, height: 12)
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .help("Clear root")
+                        }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 12)
+                        .padding(.vertical, 8)
+                    } else if isEmptyObjectRoot {
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: "chevron.down.circle")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 25, alignment: .leading)
+                            Text("{}")
+                                .font(editorFont)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("newDocument.rootObject")
+                            Spacer(minLength: 0)
+                            ObjectAddButton(row: DictRow(id: [], label: "root", helpLabel: "root", indent: 0, buttonIsSquare: false, node: .object(object), valueIcon: nil, valueText: nil, isExpanded: true), aiHelpMode: aiHelpMode, layout: layout) { type in
+                                addMemberToRoot(type: type)
+                            }
+                            Button(role: .destructive) {
+                                clearRoot()
+                            } label: {
+                                Image(systemName: "minus")
+                                    .frame(width: 12, height: 12)
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .help("Clear root")
+                        }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 12)
+                        .padding(.vertical, 8)
+                    } else if isEmptyVectorRoot {
+                        HStack(alignment: .center, spacing: 8) {
+                            Image(systemName: "chevron.down.square")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 25, alignment: .leading)
+                            Text("[]")
+                                .font(editorFont)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("newDocument.rootVector")
+                            Spacer(minLength: 0)
+                            VectorAddButton(row: DictRow(id: [], label: "root", helpLabel: "root", indent: 0, buttonIsSquare: true, node: rootNode, valueIcon: nil, valueText: nil, isExpanded: true), aiHelpMode: aiHelpMode, layout: layout) { type in
+                                addElementToRoot(type: type)
+                            }
+                            Button(role: .destructive) {
+                                clearRoot()
+                            } label: {
+                                Image(systemName: "minus")
+                                    .frame(width: 12, height: 12)
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .help("Clear root")
+                        }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 12)
+                        .padding(.vertical, 8)
+                    } else {
+                        HStack(spacing: 8) {
+                            Menu {
+                                Button("object") { setRootContainer(type: "object") }
+                                Button("vector") { setRootContainer(type: "vector") }
+                            } label: {
+                                Image(systemName: "plus")
+                                    .frame(width: 12, height: 12)
+                            }
+                            .buttonStyle(.glass)
+                            .controlSize(.small)
+                            .help("Choose root type")
+                            .accessibilityLabel("Choose root type")
+                            .accessibilityIdentifier("newDocument.chooseRootType")
+                            Text("Empty root item")
+                                .font(editorFont)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("newDocument.emptyRootItem")
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.leading, 12)
+                        .padding(.trailing, 12)
+                        .padding(.vertical, 8)
+                    }
+                }
                 ForEach(rows) { row in
                     HStack(alignment: .center, spacing: 8) {
                         if row.node != nil {
@@ -522,10 +748,12 @@ struct ContentView: View {
                                         .font(.system(size: 10))
                                         .foregroundStyle(.secondary)
                                         .frame(width: 16, height: 16)
-                                        .frame(width: 25, alignment: .leading)
-                                        .padding(.leading, 9)
+                                        .padding(.leading, 36)
+                                        .frame(width: 52, alignment: .leading)
                                         .help(ScalarNode.iconHelp(valueIcon))
                                 }
+                            } else {
+                                Color.clear.frame(width: 25, height: 1)
                             }
 
                             if !row.label.isEmpty {
@@ -537,7 +765,7 @@ struct ContentView: View {
                                     .textFieldStyle(.plain)
                                     .foregroundStyle(.blue)
                                     .fixedSize()
-                                    .padding(.leading, row.valueIcon == nil ? 0 : 22)
+                                    .padding(.leading, row.valueIcon == nil ? 15 : 0)
                                 }
                             }
                         }
@@ -554,9 +782,9 @@ struct ContentView: View {
 
                         Spacer(minLength: 0)
 
-                        if !row.label.isEmpty, case .vector = row.node {
+                        if case .vector = row.node {
                             VectorAddButton(row: row, aiHelpMode: aiHelpMode, layout: layout) { addElement(to: row, type: $0) }
-                        } else if !row.label.isEmpty, isObjectRow(row) {
+                        } else if isObjectRow(row) {
                             ObjectAddButton(row: row, aiHelpMode: aiHelpMode, layout: layout) { addMember(to: row, type: $0) }
                         }
 
@@ -572,7 +800,7 @@ struct ContentView: View {
                             .help("Delete \(row.helpLabel)")
                         }
                     }
-                    .padding(.leading, row.node == nil ? row.leadingPadding : 12)
+                    .padding(.leading, row.node == nil ? row.leadingPadding - 37 : 0)
                     .padding(.trailing, 12)
                     .padding(.vertical, 2)
                 }

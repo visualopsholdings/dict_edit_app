@@ -24,6 +24,8 @@ inline vops::DictG dictAppend(const vops::DictV &v, const vops::DictG &element) 
   return vops::DictG(copy);
 }
 
+inline int64_t dictVectorCount(const vops::DictV &v) { return static_cast<int64_t>(v.size()); }
+
 inline vops::DictO dictInsertMember(const vops::DictO &obj, const std::string &key, const vops::DictG &value) {
   vops::DictO result;
   for (const auto &entry : obj) {

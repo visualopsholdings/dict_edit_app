@@ -19,7 +19,7 @@ final class ScalarNode {
 
     static func makeElement(type: String) -> rfl.Generic? {
         switch type {
-        case "string": return dictString(std.string(""))
+        case "string": return dictString(std.string("string"))
         case "bool": return dictBool(false)
         case "number": return dictNumber(0)
         case "double": return dictDouble(0.0)

@@ -45,6 +45,7 @@ struct ScalarValueView: View {
                     Text(valueText)
                         .font(font)
                         .foregroundStyle(.secondary)
+                        .padding(.leading, 22)
                 }
             }
         }
