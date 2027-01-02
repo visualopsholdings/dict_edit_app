@@ -150,6 +150,22 @@ struct ContentView: View {
         }
     }
 
+    private var testSavePath: String? {
+        ProcessInfo.processInfo.environment["DICT_TEST_SAVE_PATH"]
+    }
+
+    private func saveTestSnapshot() {
+        guard let path = testSavePath else { return }
+        let text = DocumentMemory.shared.text(for: document.id, fallback: document.text)
+        do {
+            try Data(text.utf8).write(to: URL(fileURLWithPath: path), options: .atomic)
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "Could not save"
+            alert.runModal()
+        }
+    }
+
     private func discardInMemory() {
         if let fileURL, let parsed = vops.Dict.parseFile(std.string(fileURL.path), false).value {
             root = parsed
@@ -541,6 +557,15 @@ struct ContentView: View {
                 }
                 .buttonStyle(.glass)
                 .disabled(!isDirty)
+                if testSavePath != nil {
+                    Button {
+                        saveTestSnapshot()
+                    } label: {
+                        Label("Save Test Snapshot", systemImage: "square.and.arrow.down.on.square")
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("testSaveSnapshot")
+                }
                 Button {
                     expandAll()
                 } label: {

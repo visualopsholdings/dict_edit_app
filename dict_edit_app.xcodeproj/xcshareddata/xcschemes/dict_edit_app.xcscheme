@@ -41,6 +41,16 @@
                ReferencedContainer = "container:dict_edit_app.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "DA64A8B530E863DA00B6DB9D"
+               BuildableName = "dict_edit_appTests.xctest"
+               BlueprintName = "dict_edit_appTests"
+               ReferencedContainer = "container:dict_edit_app.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
       <MacroExpansion>
          <BuildableReference

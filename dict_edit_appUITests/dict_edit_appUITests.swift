@@ -6,14 +6,25 @@
 import XCTest
 
 final class dict_edit_appUITests: XCTestCase {
+    private var saveURL: URL!
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dict_edit_appUITests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        saveURL = dir.appendingPathComponent("document.json")
+    }
+
+    override func tearDownWithError() throws {
+        if let dir = saveURL?.deletingLastPathComponent() {
+            try? FileManager.default.removeItem(at: dir)
+        }
     }
 
     @MainActor
     private func launchNewDocument() -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchEnvironment["DICT_TEST_SAVE_PATH"] = saveURL.path
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
 
@@ -70,6 +81,35 @@ final class dict_edit_appUITests: XCTestCase {
     }
 
     @MainActor
+    private func clickAddMenu(_ app: XCUIApplication, identifier: String, choose type: String, last: Bool = false) {
+        let query = app.descendants(matching: .any).matching(identifier: identifier)
+        let control = last ? (query.allElementsBoundByAccessibilityElement.last ?? query.firstMatch) : query.firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 3), "Could not find add control \(identifier)")
+        control.click()
+        XCTAssertTrue(menuItem(app, type).waitForExistence(timeout: 2))
+        menuItem(app, type).click()
+    }
+
+    @MainActor
+    private func assertSavedDocument(_ app: XCUIApplication, equals expected: String) throws {
+        let saveButton = app.descendants(matching: .any)["testSaveSnapshot"].firstMatch
+        XCTAssertTrue(saveButton.waitForExistence(timeout: 3), "Save Test Snapshot control not found")
+        saveButton.click()
+
+        let deadline = Date().addingTimeInterval(5)
+        var saved = ""
+        while Date() < deadline {
+            if let data = try? Data(contentsOf: saveURL),
+               let text = String(data: data, encoding: .utf8) {
+                saved = text
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        XCTAssertEqual(saved, expected)
+    }
+
+    @MainActor
     func testNewDocumentShowsEmptyRootMenuWithOnlyObjectAndVector() throws {
         let app = launchNewDocument()
 
@@ -81,6 +121,8 @@ final class dict_edit_appUITests: XCTestCase {
         XCTAssertFalse(app.menuItems["number"].exists)
         XCTAssertFalse(app.menuItems["bool"].exists)
         XCTAssertFalse(app.menuItems["double"].exists)
+
+        try assertSavedDocument(app, equals: "")
     }
 
     @MainActor
@@ -94,6 +136,8 @@ final class dict_edit_appUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Empty root item"].exists)
         XCTAssertTrue(app.menuButtons["Add member to root"].waitForExistence(timeout: 2)
             || app.buttons["Add member to root"].waitForExistence(timeout: 2))
+
+        try assertSavedDocument(app, equals: "{}")
     }
 
     @MainActor
@@ -107,5 +151,37 @@ final class dict_edit_appUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Empty root item"].exists)
         XCTAssertTrue(app.menuButtons["Add element to root"].waitForExistence(timeout: 2)
             || app.buttons["Add element to root"].waitForExistence(timeout: 2))
+
+        try assertSavedDocument(app, equals: "[]")
+    }
+
+    @MainActor
+    func testCanCreateNestedVectorThreeLevelsDeep() throws {
+        let app = launchNewDocument()
+
+        openRootTypeMenu(app)
+        menuItem(app, "vector").click()
+        XCTAssertTrue(app.staticTexts["[]"].waitForExistence(timeout: 3))
+
+        clickAddMenu(app, identifier: "Add element to root", choose: "vector")
+        clickAddMenu(app, identifier: "Add element to [0]", choose: "vector")
+        clickAddMenu(app, identifier: "Add element to [0]", choose: "vector", last: true)
+
+        try assertSavedDocument(app, equals: "[\n    [\n        [\n            []\n        ]\n    ]\n]")
+    }
+
+    @MainActor
+    func testCanCreateNestedObjectThreeLevelsDeep() throws {
+        let app = launchNewDocument()
+
+        openRootTypeMenu(app)
+        menuItem(app, "object").click()
+        XCTAssertTrue(app.staticTexts["{}"].waitForExistence(timeout: 3))
+
+        clickAddMenu(app, identifier: "Add member to root", choose: "object")
+        clickAddMenu(app, identifier: "Add member to name", choose: "object")
+        clickAddMenu(app, identifier: "Add member to name", choose: "object", last: true)
+
+        try assertSavedDocument(app, equals: "{\n    \"name\": {\n        \"name\": {\n            \"name\": {}\n        }\n    }\n}")
     }
 }

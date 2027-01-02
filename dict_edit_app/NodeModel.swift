@@ -82,6 +82,8 @@ struct NodeAddMenu: View {
         .buttonStyle(.glass)
         .controlSize(.small)
         .help(help)
+        .accessibilityLabel(help)
+        .accessibilityIdentifier(help)
     }
 }
 
